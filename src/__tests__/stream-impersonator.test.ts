@@ -1,6 +1,8 @@
 import { StreamImpersonator } from "../stream-impersonator";
 import { PassThrough, Writable, WritableOptions } from "stream";
 import * as jwt from "jsonwebtoken";
+import { generateKeyPairSync } from "crypto";
+import { IdpKey, keysFromJwks } from "../idp-keys";
 import { IdpKeyStore } from "../idp-keys";
 
 class DummyWritable extends Writable {
@@ -502,5 +504,94 @@ MwIDAQAB
     expect(() => {
       stream.write(`Authorization: Bearer ${token}\r\n\r\n`);
     }).toThrowError("impersonate headers are not accepted");
+  });
+
+  describe("with a key set", () => {
+    const keyA = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const keyB = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const keyC = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const idpKey = (pair: typeof keyA, extra: Record<string, string>): IdpKey =>
+      keysFromJwks({ keys: [{ ...pair.publicKey.export({ format: "jwk" }), ...extra }] })[0];
+    const a = idpKey(keyA, { kid: "a" });
+    const b = idpKey(keyB, { kid: "b" });
+    const c = idpKey(keyC, { kid: "c" });
+    const noKid = idpKey(keyA, {});
+
+    let fetchKeys: ReturnType<typeof vi.fn>;
+    let now: number;
+
+    const sign = (pair: typeof keyA, kid: string | undefined, algorithm: jwt.Algorithm) => jwt.sign({
+      exp: Math.floor(Date.now() / 1000) + (60 * 60),
+      sub: "johndoe",
+      aud: [boredServer],
+    }, pair.privateKey, { algorithm, ...(kid ? { keyid: kid } : {}) });
+
+    const request = (token: string) => {
+      stream.write(`GET / HTTP/1.1\r\nAccept: application/json\r\nAuthorization: Bearer ${token}\r\n\r\n`);
+    };
+
+    beforeEach(async () => {
+      now = 1_000_000;
+      fetchKeys = vi.fn(async () => [a, b, noKid]);
+      parser.boredServer = boredServer;
+      parser.keyStore = new IdpKeyStore({ fetchKeys, now: () => now });
+      await parser.keyStore.load();
+      fetchKeys.mockClear();
+      now += 60_000;
+      stream.pipe(parser).pipe(destination);
+    });
+
+    it("verifies each token with the key its kid names", () => {
+      request(sign(keyA, "a", "RS256"));
+      request(sign(keyB, "b", "ES256"));
+
+      expect(destination.buffer.toString().match(/impersonate-user: johndoe/g)).toHaveLength(2);
+      expect(fetchKeys).not.toHaveBeenCalled();
+    });
+
+    it("does not verify a token with another key than its kid names", () => {
+      request(sign(keyA, "b", "RS256"));
+
+      expect(destination.buffer.toString()).not.toContain("impersonate-user");
+    });
+
+    it("verifies a token without kid with the no-kid key", () => {
+      request(sign(keyA, undefined, "RS256"));
+
+      expect(destination.buffer.toString()).toContain("impersonate-user: johndoe");
+      expect(fetchKeys).not.toHaveBeenCalled();
+    });
+
+    it("allows the algorithm of the key only", () => {
+      request(sign(keyA, "a", "PS256"));
+
+      expect(destination.buffer.toString()).not.toContain("impersonate-user");
+    });
+
+    it("re-fetches the key set once on an unknown kid and retries", async () => {
+      fetchKeys.mockResolvedValue([a, b, c, noKid]);
+      request(sign(keyC, "c", "RS256"));
+
+      expect(destination.buffer.toString()).toBe("");
+      await delay(10);
+
+      expect(fetchKeys).toHaveBeenCalledTimes(1);
+      expect(destination.buffer.toString()).toContain("impersonate-user: johndoe");
+    });
+
+    it("rate-limits re-fetches and falls back to the no-kid key", async () => {
+      request(sign(keyC, "c", "RS256"));
+      await delay(10);
+      request(sign(keyC, "c", "RS256"));
+      request(sign(keyA, "unknown", "RS256"));
+      await delay(10);
+
+      expect(fetchKeys).toHaveBeenCalledTimes(1);
+      const out = destination.buffer.toString();
+
+      // keyC is not in the set: not impersonated; the unknown kid signed with the no-kid key is
+      expect(out.match(/impersonate-user: johndoe/g)).toHaveLength(1);
+      expect(out.match(/GET \/ HTTP\/1.1/g)).toHaveLength(3);
+    });
   });
 });

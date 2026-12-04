@@ -130,7 +130,7 @@ export class IdpKeyStore {
   constructor(opts: IdpKeyStoreOptions = {}) {
     this.fetchKeys = opts.fetchKeys;
     this.minRefreshIntervalMs = opts.minRefreshIntervalMs ?? 30_000;
-    this.now = opts.now ?? Date.now;
+    this.now = opts.now ?? (() => Date.now());
   }
 
   /**

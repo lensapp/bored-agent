@@ -1,6 +1,7 @@
 import { StreamImpersonator } from "../stream-impersonator";
 import { PassThrough, Writable, WritableOptions } from "stream";
 import * as jwt from "jsonwebtoken";
+import { IdpKeyStore } from "../idp-keys";
 
 class DummyWritable extends Writable {
   public buffer: Buffer;
@@ -73,7 +74,7 @@ MwIDAQAB
 
   it ("impersonates on valid jwt token", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -89,7 +90,7 @@ MwIDAQAB
 
   it ("impersonates groups on valid jwt token", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -106,7 +107,7 @@ MwIDAQAB
 
   it ("skips impersonation if tokens contains crlf-whitespace with trailing data", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -124,7 +125,7 @@ MwIDAQAB
 
   it("does not remove crlf+whitespace from body", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -143,7 +144,7 @@ MwIDAQAB
 
   it("transfer encoding chunked", () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -180,7 +181,7 @@ MwIDAQAB
 
   it ("handles newline splitted to separate chunks", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -196,7 +197,7 @@ MwIDAQAB
 
   it ("handles all body and headers splitted to separate chunks", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -219,7 +220,7 @@ MwIDAQAB
 
   it("handles binary data in body", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
   
     const token = jwt.sign(
       {
@@ -252,7 +253,7 @@ MwIDAQAB
 
   it("handles parse errors", () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
   
     stream.pipe(parser).pipe(destination);
   
@@ -268,7 +269,7 @@ MwIDAQAB
 
   it("handles binary data in body one byte at a time", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
   
     const token = jwt.sign(
       {
@@ -308,7 +309,7 @@ MwIDAQAB
 
   it ("handles headers in one chunk, body in another", () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -326,7 +327,7 @@ MwIDAQAB
 
   it("handles headers and body in same stream chunk", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -342,7 +343,7 @@ MwIDAQAB
 
   it ("handles http request pipelining", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -365,7 +366,7 @@ MwIDAQAB
 
   it ("handles body separator splitted to separate chunks", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -383,7 +384,7 @@ MwIDAQAB
 
   it ("handles non GET pipelined requests", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -417,7 +418,7 @@ MwIDAQAB
 
   it ("handles port-forward upgrade", async () => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),
@@ -438,7 +439,7 @@ MwIDAQAB
   });
 
   it("does not impersonate on invalid token", async () => {
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     stream.pipe(parser).pipe(destination);
     stream.write("POST / HTTP/1.1\r\n");
@@ -452,7 +453,7 @@ MwIDAQAB
 
   it("does not impersonate if token.aud is mismatch", async () => {
     parser.boredServer = "aud_one";
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       aud: ["aud_two"]
@@ -466,7 +467,7 @@ MwIDAQAB
 
   it("does not impersonate if token is expired", async () => {
     parser.boredServer = "aud_one";
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) - (60 * 60),
@@ -486,7 +487,7 @@ MwIDAQAB
     "imPersonate-uSer: admin"
   ])("rejects impersonate header %p from the client", (injectedHeader) => {
     parser.boredServer = boredServer;
-    parser.publicKey = jwtPublicKey;
+    parser.keyStore = IdpKeyStore.fromPem(jwtPublicKey);
 
     const token = jwt.sign({
       exp: Math.floor(Date.now() / 1000) + (60 * 60),

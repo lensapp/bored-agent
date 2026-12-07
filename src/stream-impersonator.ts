@@ -4,7 +4,7 @@ import { chunk } from "lodash";
 import * as jwt from "jsonwebtoken";
 import logger, { logLevel } from "./logger";
 import { removeBytesFromBuffersHead } from "./stream-utils";
-import { IdpKeyStore } from "./idp-keys";
+import { IdpKeyStore, kidOf } from "./idp-keys";
 
 type TokenPayload = {
   exp: number;
@@ -132,19 +132,12 @@ export class StreamImpersonator extends Transform {
   }
 
   /**
-   * The kid of the bearer token in raw request headers, if any.
+   * The bearer token in raw request headers, if any.
    */
-  private static tokenKid(rawHeaders: Buffer): string | undefined {
+  private static bearerToken(rawHeaders: Buffer): string | undefined {
     const authLine = rawHeaders.toString("latin1").split("\r\n").find((line) => /^authorization:/i.test(line));
-    const token = authLine?.slice(authLine.indexOf(":") + 1).trim().replace("Bearer ", "");
 
-    return token ? StreamImpersonator.decodeKid(token) : undefined;
-  }
-
-  private static decodeKid(token: string): string | undefined {
-    const kid = jwt.decode(token, { complete: true })?.header?.kid;
-
-    return typeof kid === "string" ? kid : undefined;
+    return authLine?.slice(authLine.indexOf(":") + 1).trim().replace("Bearer ", "") || undefined;
   }
 
   _transform(
@@ -173,12 +166,12 @@ export class StreamImpersonator extends Transform {
       return callback();
     }
 
-    // A token with a kid we do not know: re-fetch the key set before verifying it.
+    // A token signed by a key we do not have: re-fetch the key set before verifying it.
     // The stream is held until then, as the callback is not called.
     if (headerEndIndex !== -1 && !this.headersReceived) {
-      const kid = StreamImpersonator.tokenKid(receivedSoFar.subarray(0, headerEndIndex));
+      const token = StreamImpersonator.bearerToken(receivedSoFar.subarray(0, headerEndIndex));
 
-      if (this.keyStore.needsRefresh(kid)) {
+      if (token && this.keyStore.needsRefresh(token)) {
         this.keyStore.refresh().then(() => {
           try {
             this.parseReceived(headerEndIndex);
@@ -232,12 +225,7 @@ export class StreamImpersonator extends Transform {
 
   impersonateJwtToken(headers: Headers, token: string, authIndex: number) {
     try {
-      const kid = StreamImpersonator.decodeKid(token);
-
-      // Only a request that is not the first in its chunk gets here with a kid still worth a re-fetch:
-      // it did not wait for it, the next one will.
-      if (this.keyStore.needsRefresh(kid)) void this.keyStore.refresh();
-
+      const kid = kidOf(token);
       const idpKey = this.keyStore.keyFor(kid);
 
       if (!idpKey) {
@@ -261,6 +249,10 @@ export class StreamImpersonator extends Transform {
 
       return tokenData;
     } catch(err) {
+      // Only a request that is not the first in its chunk gets here with a token still worth a re-fetch:
+      // it did not wait for it, the next one will.
+      if (this.keyStore.needsRefresh(token)) void this.keyStore.refresh();
+
       logger.error("[IMPERSONATOR] jwt parsing failed: %s", String(err));
     }
   }

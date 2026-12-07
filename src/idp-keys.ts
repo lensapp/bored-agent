@@ -1,6 +1,16 @@
 import { createPublicKey, JsonWebKey, KeyObject } from "crypto";
+import * as jwt from "jsonwebtoken";
 import type { Algorithm } from "jsonwebtoken";
 import logger from "./logger";
+
+/**
+ * The kid in a token's header, if it is a JWT that names one.
+ */
+export function kidOf(token: string): string | undefined {
+  const kid = jwt.decode(token, { complete: true })?.header?.kid;
+
+  return typeof kid === "string" ? kid : undefined;
+}
 
 export type IdpKey = {
   kid?: string;
@@ -115,7 +125,8 @@ export function keysFromJwks(jwks: unknown): IdpKey[] {
  *
  * Key selection follows Bored (trusted-keys keyFor): a token whose kid is in the set is verified
  * with that key alone; a token without a kid, or with a kid not in the set, with the key that has no kid.
- * A token with an unknown kid makes the store re-fetch the key set first (rate-limited), see needsRefresh.
+ * A token with an unknown kid that the key without a kid does not verify makes the store re-fetch the
+ * key set first (rate-limited), see needsRefresh.
  */
 export class IdpKeyStore {
   private keysByKid = new Map<string, IdpKey>();
@@ -180,12 +191,17 @@ export class IdpKeyStore {
   }
 
   /**
-   * Whether a token with this kid should wait for a re-fetch of the key set before it is verified.
+   * Whether a token should wait for a re-fetch of the key set before it is verified: its kid is not
+   * in the set, and the key without a kid does not verify its signature either. A token that names a
+   * key Bored serves without a kid, like lens-cloud-keypair, so never causes a fetch.
    */
-  needsRefresh(kid?: string): boolean {
-    if (kid === undefined || !this.fetchKeys || this.keysByKid.has(kid)) return false;
+  needsRefresh(token: string): boolean {
+    const kid = kidOf(token);
 
-    return !!this.inFlight || this.refreshAllowed();
+    if (kid === undefined || !this.fetchKeys || this.keysByKid.has(kid)) return false;
+    if (!this.inFlight && !this.refreshAllowed()) return false;
+
+    return !this.signedByDefaultKey(token);
   }
 
   /**
@@ -212,6 +228,26 @@ export class IdpKeyStore {
       });
 
     return this.inFlight;
+  }
+
+  /**
+   * Only the signature: an expired token or one for another audience is still signed by the key,
+   * and is rejected when it is verified.
+   */
+  private signedByDefaultKey(token: string) {
+    if (!this.defaultKey) return false;
+
+    try {
+      jwt.verify(token, this.defaultKey.key, {
+        algorithms: this.defaultKey.algorithms,
+        ignoreExpiration: true,
+        ignoreNotBefore: true,
+      });
+
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private refreshAllowed() {

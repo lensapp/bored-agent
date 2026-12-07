@@ -579,6 +579,15 @@ MwIDAQAB
       expect(destination.buffer.toString()).toContain("impersonate-user: johndoe");
     });
 
+    it("does not re-fetch for an unknown kid that the no-kid key verifies", async () => {
+      // The backend names lens-cloud-keypair by kid, while Bored serves it without one.
+      request(sign(keyA, "join", "RS256"));
+      await delay(10);
+
+      expect(fetchKeys).not.toHaveBeenCalled();
+      expect(destination.buffer.toString()).toContain("impersonate-user: johndoe");
+    });
+
     it("rate-limits re-fetches and falls back to the no-kid key", async () => {
       request(sign(keyC, "c", "RS256"));
       await delay(10);

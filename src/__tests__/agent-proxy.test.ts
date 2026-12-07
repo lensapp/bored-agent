@@ -4,7 +4,8 @@ import { AgentProxy } from "../agent-proxy";
 import { PassThrough } from "stream";
 import { Stream } from "bored-mplex";
 import { ServiceAccountTokenProvider } from "../service-account-token";
-import { generateKeyPairSync } from "crypto";
+import { generateKeyPairSync, KeyObject } from "crypto";
+import * as jwt from "jsonwebtoken";
 
 describe("AgentProxy", () => {
   const OLD_ENV = process.env;
@@ -154,8 +155,12 @@ describe("AgentProxy", () => {
   });
 
   describe("IDP keys", () => {
-    const keyA = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey;
-    const keyB = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey;
+    const pairA = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pairB = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const keyA = pairA.publicKey;
+    const keyB = pairB.publicKey;
+    const token = (privateKey: KeyObject, kid: string, algorithm: jwt.Algorithm) =>
+      jwt.sign({ sub: "johndoe" }, privateKey, { algorithm, keyid: kid });
     const jwks = (...keys: object[]) => ({ body: JSON.stringify({ keys }) });
     const notFound = () => Object.assign(new Error("Response code 404 (Not Found)"), { response: { statusCode: 404 } });
     let httpGet: ReturnType<typeof vi.fn>;
@@ -228,13 +233,13 @@ describe("AgentProxy", () => {
           { ...keyB.export({ format: "jwk" }), kid: "b" },
         ));
 
-        expect(keysOf(agent).needsRefresh("b")).toBe(true);
+        expect(keysOf(agent).needsRefresh(token(pairB.privateKey, "b", "ES256"))).toBe(true);
         await Promise.all([keysOf(agent).refresh(), keysOf(agent).refresh()]);
 
         expect(httpGet).toHaveBeenCalledTimes(2);
         expect(httpGet).toHaveBeenLastCalledWith("https://bored.acme.org/.well-known/jwks.json", expect.objectContaining({ retry: { limit: 1 } }));
         expect(keysOf(agent).keyFor("b").algorithms).toEqual(["ES256"]);
-        expect(keysOf(agent).needsRefresh("c")).toBe(false);
+        expect(keysOf(agent).needsRefresh(token(pairA.privateKey, "c", "RS256"))).toBe(false);
       } finally {
         vi.useRealTimers();
       }
@@ -245,7 +250,7 @@ describe("AgentProxy", () => {
 
       expect(keysOf(agent).isReady).toBe(true);
       expect(keysOf(agent).keyFor("any").algorithms).toEqual(["RS256", "RS384", "RS512"]);
-      expect(keysOf(agent).needsRefresh("any")).toBe(false);
+      expect(keysOf(agent).needsRefresh(token(pairB.privateKey, "any", "ES256"))).toBe(false);
       expect(httpGet).not.toHaveBeenCalled();
     });
   });

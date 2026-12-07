@@ -1,4 +1,5 @@
-import { generateKeyPairSync } from "crypto";
+import { generateKeyPairSync, KeyObject } from "crypto";
+import * as jwt from "jsonwebtoken";
 import { IdpKey, IdpKeyStore, keysFromJwks, keysFromPem } from "../idp-keys";
 
 const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -11,6 +12,13 @@ const jwk = (pair: { publicKey: import("crypto").KeyObject }, extra: Record<stri
   use: "sig",
   ...extra,
 });
+
+const token = (
+  pair: { privateKey: KeyObject },
+  kid: string | undefined,
+  algorithm: jwt.Algorithm,
+  payload: Record<string, unknown> = {},
+) => jwt.sign({ sub: "johndoe", ...payload }, pair.privateKey, { algorithm, ...(kid ? { keyid: kid } : {}) });
 
 describe("keysFromJwks", () => {
   it("reads keys with and without kid, deriving the algorithm from the key", () => {
@@ -89,21 +97,35 @@ describe("IdpKeyStore", () => {
   });
 
   it("needs a refresh only for an unknown kid, once per interval", async () => {
-    expect(store.needsRefresh("a")).toBe(false);
-    expect(store.needsRefresh(undefined)).toBe(false);
-    expect(store.needsRefresh("b")).toBe(false); // loaded just now
+    expect(store.needsRefresh(token(rsa, "a", "RS256"))).toBe(false);
+    expect(store.needsRefresh(token(ec384, undefined, "ES384"))).toBe(false);
+    expect(store.needsRefresh(token(ec256, "b", "ES256"))).toBe(false); // loaded just now
 
     now += 30_000;
-    expect(store.needsRefresh("b")).toBe(true);
+    expect(store.needsRefresh(token(ec256, "b", "ES256"))).toBe(true);
 
     fetchKeys.mockResolvedValueOnce([keyA, keyB, noKid]);
     await store.refresh();
 
     expect(store.keyFor("b")).toBe(keyB);
-    expect(store.needsRefresh("c")).toBe(false);
+    expect(store.needsRefresh(token(rsa, "c", "RS256"))).toBe(false);
     await store.refresh();
     expect(fetchKeys).toHaveBeenCalledTimes(2);
     expect(fetchKeys).toHaveBeenLastCalledWith({ refresh: true });
+  });
+
+  it("needs no refresh for an unknown kid that the no-kid key verifies", () => {
+    now += 30_000;
+
+    expect(store.needsRefresh(token(ec384, "join", "ES384"))).toBe(false);
+    expect(store.needsRefresh(token(ec384, "join", "ES384", { exp: 1 }))).toBe(false); // only the signature counts
+    expect(store.needsRefresh(token(ec256, "join", "ES256"))).toBe(true);
+  });
+
+  it("needs no refresh for a token that is not a JWT", () => {
+    now += 30_000;
+
+    expect(store.needsRefresh("not-a-jwt")).toBe(false);
   });
 
   it("shares one fetch between concurrent refreshes", async () => {
@@ -119,7 +141,7 @@ describe("IdpKeyStore", () => {
     await store.refresh();
 
     expect(store.keyFor("a")).toBe(keyA);
-    expect(store.needsRefresh("b")).toBe(false); // failed fetches count against the rate limit
+    expect(store.needsRefresh(token(ec256, "b", "ES256"))).toBe(false); // failed fetches count against the rate limit
   });
 
   it("does not re-fetch a hand-set key", () => {
@@ -127,7 +149,7 @@ describe("IdpKeyStore", () => {
 
     expect(fixed.isReady).toBe(true);
     expect(fixed.keyFor("anything")?.algorithms).toEqual(["RS256", "RS384", "RS512"]);
-    expect(fixed.needsRefresh("anything")).toBe(false);
+    expect(fixed.needsRefresh(token(ec256, "anything", "ES256"))).toBe(false);
   });
 
   it("is ready but empty with an invalid hand-set key", () => {

@@ -4,6 +4,7 @@ import { chunk } from "lodash";
 import * as jwt from "jsonwebtoken";
 import logger, { logLevel } from "./logger";
 import { removeBytesFromBuffersHead } from "./stream-utils";
+import { IdpKeyStore, kidOf } from "./idp-keys";
 
 type TokenPayload = {
   exp: number;
@@ -20,7 +21,7 @@ const endOfHeadersMarker = `\r\n\r\n`;
 
 export class StreamImpersonator extends Transform {
   public boredServer = "";
-  public publicKey = "";
+  public keyStore = new IdpKeyStore();
 
   private headersReceived = false;
   private chunks: Buffer[] = [];
@@ -130,6 +131,15 @@ export class StreamImpersonator extends Transform {
     }
   }
 
+  /**
+   * The bearer token in raw request headers, if any.
+   */
+  private static bearerToken(rawHeaders: Buffer): string | undefined {
+    const authLine = rawHeaders.toString("latin1").split("\r\n").find((line) => /^authorization:/i.test(line));
+
+    return authLine?.slice(authLine.indexOf(":") + 1).trim().replace("Bearer ", "") || undefined;
+  }
+
   _transform(
     chunk: Buffer,
     _encoding: BufferEncoding,
@@ -156,6 +166,32 @@ export class StreamImpersonator extends Transform {
       return callback();
     }
 
+    // A token signed by a key we do not have: re-fetch the key set before verifying it.
+    // The stream is held until then, as the callback is not called.
+    if (headerEndIndex !== -1 && !this.headersReceived) {
+      const token = StreamImpersonator.bearerToken(receivedSoFar.subarray(0, headerEndIndex));
+
+      if (token && this.keyStore.needsRefresh(token)) {
+        this.keyStore.refresh().then(() => {
+          try {
+            this.parseReceived(headerEndIndex);
+          } catch (error) {
+            return callback(error as Error);
+          }
+
+          callback();
+        });
+
+        return;
+      }
+    }
+
+    this.parseReceived(headerEndIndex);
+
+    callback();
+  }
+
+  private parseReceived(headerEndIndex: number) {
     // Parse headers if not parsed yet
     if (headerEndIndex !== -1 && !this.headersReceived) {
       this.headersReceived = true;
@@ -173,8 +209,6 @@ export class StreamImpersonator extends Transform {
     const bufferToParse = Buffer.concat(this.partialMessage);
   
     this.executeParser(bufferToParse);
-
-    callback();
   }
 
   validateRequestHeaders(headers: Headers) {
@@ -191,8 +225,15 @@ export class StreamImpersonator extends Transform {
 
   impersonateJwtToken(headers: Headers, token: string, authIndex: number) {
     try {
-      const tokenData = jwt.verify(token, this.publicKey, {
-        algorithms: ["RS256", "RS384", "RS512"],
+      const kid = kidOf(token);
+      const idpKey = this.keyStore.keyFor(kid);
+
+      if (!idpKey) {
+        throw new Error(`no IDP key for kid ${kid ?? "(none)"}`);
+      }
+
+      const tokenData = jwt.verify(token, idpKey.key, {
+        algorithms: idpKey.algorithms,
         audience: [this.boredServer]
       }) as TokenPayload;
 
@@ -208,6 +249,10 @@ export class StreamImpersonator extends Transform {
 
       return tokenData;
     } catch(err) {
+      // Only a request that is not the first in its chunk gets here with a token still worth a re-fetch:
+      // it did not wait for it, the next one will.
+      if (this.keyStore.needsRefresh(token)) void this.keyStore.refresh();
+
       logger.error("[IMPERSONATOR] jwt parsing failed: %s", String(err));
     }
   }

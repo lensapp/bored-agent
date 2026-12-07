@@ -12,6 +12,7 @@ import { StreamImpersonator } from "./stream-impersonator";
 import logger from "./logger";
 import { kubernetesPort, kubernetesHost } from "./k8s-client";
 import { ServiceAccountTokenProvider } from "./service-account-token";
+import { IdpKey, IdpKeyStore, keysFromJwks, keysFromPem } from "./idp-keys";
 
 export type AgentProxyOptions = {
   boredServer: string;
@@ -23,6 +24,7 @@ export type AgentProxyDependencies = {
   tlsConnect: typeof tls.connect;
   fileExists: typeof fs.existsSync;
   readFile: typeof fs.readFileSync;
+  httpGet?: (url: string, options: OptionsOfTextResponseBody) => Promise<{ body: string }>;
 };
 
 export type StreamHeader = {
@@ -34,7 +36,7 @@ const caCert = process.env.CA_CERT || "/var/run/secrets/kubernetes.io/serviceacc
 export class AgentProxy {
   private boredServer: string;
   private boredToken: string;
-  private idpPublicKey: string;
+  private idpKeys: IdpKeyStore;
   private cipherAlgorithm = "aes-256-gcm";
   private mplex?: BoredMplex;
   private ws?: WebSocket;
@@ -57,8 +59,11 @@ export class AgentProxy {
   ) {
     this.boredServer = opts.boredServer;
     this.boredToken = opts.boredToken;
-    this.idpPublicKey = opts.idpPublicKey;
     this.dependencies = dependencies;
+    // A hand-set IDP public key is used as is; it does not follow a key roll.
+    this.idpKeys = opts.idpPublicKey !== ""
+      ? IdpKeyStore.fromPem(opts.idpPublicKey)
+      : new IdpKeyStore({ fetchKeys: (fetchOpts) => this.fetchIdpKeys(fetchOpts) });
 
     if (this.dependencies.fileExists(caCert)) {
       this.caCert = this.dependencies.readFile(caCert);
@@ -93,8 +98,8 @@ export class AgentProxy {
   async connect(reconnect = false) {
     if (!reconnect) logger.info(`[PROXY] establishing reverse tunnel to ${this.boredServer} ...`);
 
-    if (this.idpPublicKey === "") {
-      await this.syncPublicKeyFromServer();
+    if (!this.idpKeys.isReady) {
+      await this.syncIdpKeysFromServer();
     }
 
     this.ws = new WebSocket(`${this.boredServer}/agent/connect`, this.buildWebSocketOptions());
@@ -156,17 +161,44 @@ export class AgentProxy {
     return options;
   }
 
-  protected async syncPublicKeyFromServer() {
+  protected async syncIdpKeysFromServer() {
     try {
-      const res = await got.get(`${this.boredServer}/.well-known/public_key`, this.buildGotOptions());
-
-      logger.info(`[PROXY] fetched idp public key from server`);
-      this.idpPublicKey = res.body;
+      await this.idpKeys.load();
+      logger.info(`[PROXY] fetched ${this.idpKeys.size} idp public key(s) from server`);
     } catch(error) {
-      logger.error("[PROXY] failed to fetch idp public key from server");
+      logger.error("[PROXY] failed to fetch idp public keys from server");
 
       throw error;
     }
+  }
+
+  /**
+   * Fetches Bored's key set, or its single public key from a Bored without the key set endpoint.
+   * A re-fetch happens while a request waits, so it gives up sooner.
+   */
+  protected async fetchIdpKeys({ refresh }: { refresh: boolean }): Promise<IdpKey[]> {
+    const httpGet = this.dependencies.httpGet ?? ((url, options) => got.get(url, options));
+    const options = this.buildGotOptions();
+
+    if (refresh) {
+      options.retry = { limit: 1 };
+      options.timeout = { request: 10_000 };
+    }
+
+    try {
+      const res = await httpGet(`${this.boredServer}/.well-known/jwks.json`, options);
+
+      return keysFromJwks(JSON.parse(res.body));
+    } catch (error) {
+      if ((error as { response?: { statusCode?: number } })?.response?.statusCode !== 404) {
+        throw error;
+      }
+    }
+
+    logger.info("[PROXY] server has no key set endpoint, using its public key");
+    const res = await httpGet(`${this.boredServer}/.well-known/public_key`, options);
+
+    return keysFromPem(res.body);
   }
 
   protected closeTlsSockets() {
@@ -310,10 +342,10 @@ export class AgentProxy {
         const decipher = createDecipheriv(this.cipherAlgorithm, key, iv);
         const cipher = createCipheriv(this.cipherAlgorithm, key, iv);
 
-        if (this.serviceAccountTokenProvider.getSaToken() && this.idpPublicKey !== "") {
+        if (this.serviceAccountTokenProvider.getSaToken() && this.idpKeys.isReady) {
           const streamImpersonator = new StreamImpersonator(() => this.serviceAccountTokenProvider.getSaToken() as string);
 
-          streamImpersonator.publicKey = this.idpPublicKey;
+          streamImpersonator.keyStore = this.idpKeys;
           streamImpersonator.boredServer = this.boredServer;
           parser.pipe(decipher).pipe(streamImpersonator).pipe(socket).pipe(cipher).pipe(stream);
         } else {
